@@ -1221,17 +1221,17 @@
 
   <!-- 縦タブ（PC）/ 横タブ（モバイル） -->
   <nav class="tab-nav">
-    <button class="tab-btn active" id="tabBtnCongestion" onclick="switchTab('congestion')">
-      <svg viewBox="0 0 24 24"><circle cx="8" cy="7" r="3"/><path d="M2 21c0-3.3 2.7-5 6-5h1"/><circle cx="16" cy="7" r="3"/><path d="M11 21c0-3.3 2.7-5 6-5h1"/></svg>
-      混雑状況
+    <button class="tab-btn active" id="tabBtnSirupass" onclick="switchTab('sirupass')">
+      <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M2 10h20M7 10v8"/></svg>
+      知るパス
     </button>
     <button class="tab-btn" id="tabBtnCalendar" onclick="switchTab('calendar')">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
       カレンダー
     </button>
-    <button class="tab-btn" id="tabBtnSirupass" onclick="switchTab('sirupass')">
-      <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M2 10h20M7 10v8"/></svg>
-      知るパス
+    <button class="tab-btn" id="tabBtnCongestion" onclick="switchTab('congestion')">
+      <svg viewBox="0 0 24 24"><circle cx="8" cy="7" r="3"/><path d="M2 21c0-3.3 2.7-5 6-5h1"/><circle cx="16" cy="7" r="3"/><path d="M11 21c0-3.3 2.7-5 6-5h1"/></svg>
+      混雑状況
     </button>
     <button class="tab-btn" id="tabBtnQA" onclick="switchTab('qa')">
       <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -1264,7 +1264,7 @@
 
 
     <!-- 混雑状況パネル -->
-    <div class="tab-pane active" id="paneCongesion">
+    <div class="tab-pane" id="paneCongesion">
       <div class="congestion-wrap">
         <div class="congestion-title">現在の混雑状況</div>
         <div class="congestion-updated" id="congestionUpdated">読み込み中...</div>
@@ -1583,7 +1583,7 @@
     </div>
 
     <!-- 知るパスパネル -->
-    <div class="tab-pane" id="paneSirupass">
+    <div class="tab-pane active" id="paneSirupass">
       <div style="max-width:480px;margin:0 auto;padding:20px 16px;">
         <h2 style="font-size:1.1rem;font-weight:800;color:#1a3a5c;margin:0 0 4px;">🎫 知るパス</h2>
         <p style="font-size:0.8rem;color:#888;margin:0 0 14px;">イベントに参加してポイントを貯め、GOLDを目指しましょう。</p>
@@ -3653,11 +3653,12 @@ window.onDayClick = function(dateISO) {
     switchTab('board');
   } else if ((window.location.hash || '').indexOf('#corner') === 0) {
     switchTab('corner');
+  } else {
+    // 起動時は知るパスタブを開く（パスの表示データも読み込む）
+    switchTab('sirupass');
   }
   applyCustomerTabLabels();
-  if (window.location.hash !== '#board' && (window.location.hash || '').indexOf('#corner') !== 0) {
-    trackPageView('congestion');
-  }
+  // 閲覧数は switchTab 内で記録される
 
   function injectCornerSupplementStyles() {
     if (document.getElementById('cornerSupplementStyles')) return;
