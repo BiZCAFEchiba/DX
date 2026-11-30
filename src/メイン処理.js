@@ -762,6 +762,12 @@ function doGet(e) {
       return ContentService.createTextOutput(JSON.stringify(addPointResult))
         .setMimeType(ContentService.MimeType.JSON);
     }
+    // 知るパス設定（期間・ラベル）取得（顧客・スタッフアプリ用）
+    if (param.action === 'shiruPassConfig') {
+      var periodLabels = getShiruPassPeriodLabels_();
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, periods: periodLabels }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
     // 知るパスID有効日数 取得/設定（スタッフ用）
     if (param.action === 'shiruPassValidDays') {
       if (param.set) {

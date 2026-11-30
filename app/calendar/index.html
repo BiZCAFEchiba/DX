@@ -316,6 +316,8 @@
     .meetup-kind { background: #eaf6f0; color: #2e7d32; border-radius: 4px; padding: 1px 7px; font-weight: 600; }
     .meetup-kind.kind-online { background: #e8f4ee; color: #2e7d5a; }
     .meetup-grad { background: #fff3e0; color: #e65100; border-radius: 4px; padding: 1px 7px; font-weight: 600; }
+    .meetup-reserve-btn { display: inline-block; margin-top: 10px; background: #43a047; color: #fff; text-decoration: none; font-size: 0.85rem; font-weight: 700; padding: 7px 16px; border-radius: 20px; -webkit-tap-highlight-color: rgba(0,0,0,0.1); }
+    .meetup-reserve-btn:active { opacity: 0.75; }
     .meetup-category-header { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; font-weight: 700; color: #6a5548; margin: 12px 0 8px; padding: 0 2px; }
     .meetup-category-header::before { content: ''; flex: none; width: 3px; height: 14px; border-radius: 2px; background: currentColor; }
     .meetup-category-header.cat-online { color: #2e7d5a; }
@@ -1814,7 +1816,7 @@
             <div style="display:flex;flex-direction:column;gap:8px;">
               <div style="display:flex;align-items:center;gap:6px;font-size:0.78rem;color:#8b0000;">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#8b0000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-                有効期限は<strong>発行日から30日間</strong>（期限切れで失効）
+                有効期限は<strong id="custSirupassRuleExpiry">発行日から30日間</strong>（期限切れで失効）
               </div>
               <div style="display:flex;align-items:flex-start;gap:6px;font-size:0.78rem;color:#8b0000;">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#8b0000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;margin-top:1px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
@@ -2006,7 +2008,22 @@
     });
   }
 
+  function loadSirupassConfig() {
+    fetch(GAS_API_URL + '?page=calendar&action=shiruPassConfig')
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (data && data.ok && data.periods && data.periods.standard) {
+          var ruleEl = document.getElementById('custSirupassRuleExpiry');
+          if (ruleEl) {
+            ruleEl.textContent = '発行日から' + data.periods.standard.label;
+          }
+        }
+      })
+      .catch(function() {});
+  }
+
   function loadSirupassTab() {
+    loadSirupassConfig();
     ['standard', 'gold'].forEach(function(type) {
       var savedId = localStorage.getItem(SIRUPASS_LS[type]) || '';
       if (!savedId) { showPassSection(type, 'noId'); return; }
@@ -2875,8 +2892,8 @@ window.onDayClick = function(dateISO) {
     var online   = sortGroup(filtered.filter(function(m) { return isOnline(m); }));
 
     function appendCard(m) {
-      var soldOut = isMeetupSoldOut(m.remaining);
-      var rm = !soldOut && m.remaining ? m.remaining.match(/残席 (\d+)\/(\d+)/) : null;
+      var soldOut = isMeetupSoldOut(m.remaining) || m.reserveStatus === '満席';
+      var rm =!soldOut && m.remaining ? m.remaining.match(/残席 (\d+)\/(\d+)/) : null;
       var hasRemaining = !!rm;
       var card = document.createElement('div');
       card.className = 'meetup-card' + (soldOut ? ' soldout' : hasRemaining ? ' has-remaining' : '');
@@ -2907,6 +2924,15 @@ window.onDayClick = function(dateISO) {
         + '<div class="meetup-meta"><span class="meetup-time">' + esc(m.time) + '</span>'
         + (m.kind ? '<span class="meetup-kind' + (kindIsOnline ? ' kind-online' : '') + '">' + esc(m.kind) + '</span>' : '')
         + (m.gradYear ? '<span class="meetup-grad">🎓 ' + esc(m.gradYear) + '</span>' : '') + '</div>';
+      if (!soldOut && m.reserveUrl && /^https:\/\/mypage\.shirucafe\.com\//.test(m.reserveUrl)) {
+        var btn = document.createElement('a');
+        btn.className = 'meetup-reserve-btn';
+        btn.href = m.reserveUrl;
+        btn.target = '_blank';
+        btn.rel = 'noopener';
+        btn.textContent = m.reserveStatus === 'わずか' ? '残りわずか！予約する ›' : '予約する ›';
+        body.appendChild(btn);
+      }
       card.appendChild(imgWrap); card.appendChild(body); list.appendChild(card);
     }
 

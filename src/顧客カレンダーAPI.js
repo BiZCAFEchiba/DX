@@ -269,7 +269,7 @@ function getMeetupsForCustomer_(dateISO) {
 
     var masterMap = loadCompanyIdMaster_();
 
-    var numCols = Math.max(sheet.getLastColumn(), 8);
+    var numCols = Math.max(sheet.getLastColumn(), 10);
     var data = sheet.getRange(2, 1, sheet.getLastRow() - 1, numCols).getValues();
     var results = [];
 
@@ -286,6 +286,8 @@ function getMeetupsForCustomer_(dateISO) {
       var remaining = calcMeetupRemaining_(String(data[i][4] || '')); // E列: "X/Y"
       var gradYear  = String(data[i][6] || '').trim(); // G列
       var imageUrl  = String(data[i][7] || '').trim(); // H列
+      var reserveUrl    = String(data[i][8] || '').trim(); // I列: 予約URL（Meetup予約URL.js が更新）
+      var reserveStatus = String(data[i][9] || '').trim(); // J列: 受付中/わずか/満席/終了/要確認/未掲載
 
       var masterInfo = masterMap[company] || {};
 
@@ -297,7 +299,9 @@ function getMeetupsForCustomer_(dateISO) {
         gradYear:  gradYear,
         theme:     masterInfo.theme    || '',
         imageUrl:  imageUrl,
-        industry:  masterInfo.industry || ''
+        industry:  masterInfo.industry || '',
+        reserveUrl:    /^https:\/\/mypage\.shirucafe\.com\//.test(reserveUrl) ? reserveUrl : '',
+        reserveStatus: reserveStatus
       });
     }
 

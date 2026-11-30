@@ -796,7 +796,7 @@
     <div class="container qr-sub-pane" id="qrPaneShiruStd">
       <div class="current-card" style="padding:16px;margin-bottom:16px;">
         <div class="section-title" style="margin-bottom:4px;">🎫 知るパス（通常）</div>
-        <div style="font-size:0.8rem;color:#1a6fc4;font-weight:700;margin-bottom:12px;">有効期限：発行日から30日間</div>
+        <div id="shiruStdPeriodDesc" style="font-size:0.8rem;color:#1a6fc4;font-weight:700;margin-bottom:12px;">有効期限：発行日から30日間</div>
         <div style="font-size:0.82rem;color:#666;margin-bottom:14px;">お客さんにQRコードをスキャンしてもらうと、自動でIDが発行されます。</div>
         <div style="background:#f7f9fc;border:2px solid #1a3a5c;border-radius:16px;padding:20px;text-align:center;margin-bottom:8px;">
           <div id="qrStandard" style="display:inline-block;"></div>
@@ -844,7 +844,7 @@
     <div class="container qr-sub-pane" id="qrPaneShiruGold" style="display:none;">
       <div class="current-card" style="padding:16px;margin-bottom:16px;border:2px solid #d4a017;">
         <div class="section-title" style="margin-bottom:4px;color:#7a5800;">🥇 知るパスGOLD</div>
-        <div style="font-size:0.8rem;color:#b8860b;font-weight:700;margin-bottom:12px;">有効期限：初回利用から2週間</div>
+        <div id="shiruGoldPeriodDesc" style="font-size:0.8rem;color:#b8860b;font-weight:700;margin-bottom:12px;">有効期限：初回利用から2週間</div>
         <div style="font-size:0.82rem;color:#666;margin-bottom:14px;">お客さんにQRコードをスキャンしてもらうと、自動でIDが発行されます。</div>
         <div style="background:#fffbf0;border:2px solid #d4a017;border-radius:16px;padding:20px;text-align:center;margin-bottom:8px;">
           <div id="qrGold" style="display:inline-block;"></div>
@@ -4354,8 +4354,31 @@
   }
 
   var shiruPassAllData = [];
+  var shiruPassPeriodConfig = null;
+
+  function loadShiruPassPeriodConfig() {
+    fetch(GAS_API_URL + '?page=calendar&action=shiruPassConfig')
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (data && data.ok && data.periods) {
+          shiruPassPeriodConfig = data.periods;
+          var stdEl = document.getElementById('shiruStdPeriodDesc');
+          if (stdEl && data.periods.standard) {
+            stdEl.textContent = '有効期限：発行日から' + data.periods.standard.label;
+          }
+          var goldEl = document.getElementById('shiruGoldPeriodDesc');
+          if (goldEl && data.periods.gold) {
+            goldEl.textContent = '有効期限：初回利用から' + data.periods.gold.label;
+          }
+        }
+      })
+      .catch(function(e) {
+        console.warn('知るパス期間設定の取得に失敗:', e);
+      });
+  }
 
   function loadShiruPassList() {
+    loadShiruPassPeriodConfig();
     ['Std', 'Gold'].forEach(function(s) {
       var el = document.getElementById('shiruPassList' + s);
       if (el) el.innerHTML = '<div style="color:#888;font-size:.82rem;">読み込み中...</div>';
@@ -4490,7 +4513,15 @@
     var checked = document.querySelectorAll(cls);
     var ids = Array.prototype.slice.call(checked).map(function(cb) { return cb.value; });
     if (!ids.length) return;
-    if (!confirm(ids.length + '件のIDを今日から30日後まで延長しますか？')) return;
+    var periodLabel = '30日後';
+    if (shiruPassPeriodConfig) {
+      if (type === 'gold' && shiruPassPeriodConfig.gold) {
+        periodLabel = shiruPassPeriodConfig.gold.label + '後';
+      } else if (shiruPassPeriodConfig.standard) {
+        periodLabel = shiruPassPeriodConfig.standard.label + '後';
+      }
+    }
+    if (!confirm(ids.length + '件のIDを今日から' + periodLabel + 'まで延長しますか？')) return;
     var btn = document.getElementById('shiruPassBulkRenewBtn' + suffix);
     if (btn) { btn.disabled = true; btn.textContent = '更新中...'; }
     fetch(GAS_API_URL + '?page=calendar&action=shiruPassBulkRenew&ids=' + encodeURIComponent(JSON.stringify(ids)))

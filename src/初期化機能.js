@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 // setup.gs - スプレッドシート初期化・メニュー追加
 // ============================================================
 
@@ -250,6 +250,12 @@ function onOpen() {
   ui.createMenu('営業時間')
     .addItem('営業時間・期間設定をGASに反映', 'menuSyncBusinessHours')
     .addToUi();
+
+  ui.createMenu('知るパス管理')
+    .addItem('知るパス期間設定をGASに反映', 'menuSyncShiruPassSettings')
+    .addSeparator()
+    .addItem('知るパス設定シート初期化', 'initShiruPassSettingsSheet')
+    .addToUi();
 }
 
 /**
@@ -262,6 +268,160 @@ function menuSyncBusinessHours() {
     SpreadsheetApp.getUi().alert('営業時間・期間設定をGASに反映しました。\nアプリの営業時間表示が高速化されます。');
   } catch (e) {
     SpreadsheetApp.getUi().alert('エラー: ' + e.message);
+  }
+}
+
+/**
+ * 単位文字列を正規化する ('month' | 'week' | 'day')
+ */
+function normalizePeriodUnit_(raw) {
+  var s = String(raw || '').trim().toLowerCase();
+  if (s === 'ヶ月' || s === '月' || s === 'カ月' || s === 'ヵ月' || s === 'month' || s === 'months') {
+    return 'month';
+  }
+  if (s === '週間' || s === '週' || s === 'week' || s === 'weeks') {
+    return 'week';
+  }
+  if (s === '日' || s === '日間' || s === 'day' || s === 'days') {
+    return 'day';
+  }
+  return null;
+}
+
+/**
+ * 知るパス設定シートの内容を Script Properties に同期するメニュー関数
+ */
+function menuSyncShiruPassSettings() {
+  var ui = SpreadsheetApp.getUi();
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(SPREADSHEET_ID);
+    var sheet = ss.getSheetByName(SHEET_SHIRU_PASS_SETTINGS);
+    if (!sheet) {
+      throw new Error('「' + SHEET_SHIRU_PASS_SETTINGS + '」シートが見つかりません。\nメニューの「知るパス設定シート初期化」を実行してください。');
+    }
+
+    var data = sheet.getDataRange().getValues();
+    if (data.length < 2) {
+      throw new Error('「' + SHEET_SHIRU_PASS_SETTINGS + '」シートに設定データが存在しません。');
+    }
+
+    var stdConfig = null;
+    var goldConfig = null;
+
+    for (var i = 1; i < data.length; i++) {
+      var typeName = String(data[i][0] || '').trim();
+      var rawVal = data[i][1];
+      var rawUnit = data[i][2];
+
+      if (!typeName) continue;
+
+      var val = parseInt(rawVal, 10);
+      if (isNaN(val) || val <= 0) {
+        throw new Error((i + 1) + '行目（' + typeName + '）の期間数値「' + rawVal + '」が不正です。1以上の整数を入力してください。');
+      }
+
+      var unit = normalizePeriodUnit_(rawUnit);
+      if (!unit) {
+        throw new Error((i + 1) + '行目（' + typeName + '）の単位「' + rawUnit + '」が不正です。「ヶ月」「週間」「日」のいずれかを選択してください。');
+      }
+
+      if (/gold|ゴールド/i.test(typeName)) {
+        goldConfig = { value: val, unit: unit, rawUnit: rawUnit };
+      } else if (/知るパス|通常|standard/i.test(typeName)) {
+        stdConfig = { value: val, unit: unit, rawUnit: rawUnit };
+      }
+    }
+
+    if (!stdConfig && !goldConfig) {
+      throw new Error('知るパス（通常）または知るパスGOLDの設定行が見つかりませんでした。');
+    }
+
+    var props = PropertiesService.getScriptProperties();
+    var resultLines = [];
+
+    if (stdConfig) {
+      props.setProperty('SHIRU_PASS_STD_VALUE', String(stdConfig.value));
+      props.setProperty('SHIRU_PASS_STD_UNIT', stdConfig.unit);
+      var stdDesc = stdConfig.unit === 'month' ? (stdConfig.value + 'ヶ月（翌月同日 23:59:59）') :
+                    stdConfig.unit === 'week'  ? (stdConfig.value + '週間（' + (stdConfig.value * 7) + '日後 23:59:59）') :
+                                                 (stdConfig.value + '日後 23:59:59');
+      resultLines.push('・知るパス（通常）: ' + stdDesc);
+    }
+
+    if (goldConfig) {
+      props.setProperty('SHIRU_PASS_GOLD_VALUE', String(goldConfig.value));
+      props.setProperty('SHIRU_PASS_GOLD_UNIT', goldConfig.unit);
+      var goldDesc = goldConfig.unit === 'month' ? (goldConfig.value + 'ヶ月（翌月同日 23:59:59）') :
+                     goldConfig.unit === 'week'  ? (goldConfig.value + '週間（' + (goldConfig.value * 7) + '日後 23:59:59）') :
+                                                  (goldConfig.value + '日後 23:59:59');
+      resultLines.push('・知るパスGOLD: ' + goldDesc);
+    }
+
+    ui.alert(
+      '反映完了',
+      '知るパスの期間設定をGASに反映しました。\n\n【反映内容】\n' + resultLines.join('\n') +
+      '\n\n※新しく発行・更新される知るパスからこの期間が適用されます。',
+      ui.ButtonSet.OK
+    );
+  } catch (e) {
+    ui.alert('エラー', e.message, ui.ButtonSet.OK);
+  }
+}
+
+/**
+ * 「知るパス設定」シートを作成・初期化する
+ */
+function initShiruPassSettingsSheet() {
+  var ui = SpreadsheetApp.getUi();
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(SPREADSHEET_ID);
+    var sheet = ss.getSheetByName(SHEET_SHIRU_PASS_SETTINGS);
+
+    if (!sheet) {
+      sheet = ss.insertSheet(SHEET_SHIRU_PASS_SETTINGS);
+    }
+
+    // ヘッダーと初期データ
+    var headers = ['パス種別', '期間', '単位', '現在の設定目安', '説明'];
+    var rows = [
+      headers,
+      ['知るパス（通常）', 1, 'ヶ月', '=IF(B2="","",IF(C2="ヶ月",B2&"ヶ月後（翌月同日 23:59:59）",IF(C2="週間",B2&"週間後（"&(B2*7)&"日後 23:59:59）",B2&"日後 23:59:59")))', 'Meetup参加等で発行される基本パス（未設定時は1ヶ月）'],
+      ['知るパスGOLD', 2, '週間', '=IF(B3="","",IF(C3="ヶ月",B3&"ヶ月後（翌月同日 23:59:59）",IF(C3="週間",B3&"週間後（"&(B3*7)&"日後 23:59:59）",B3&"日後 23:59:59")))', '10pt達成・特典利用で発行される上位パス（未設定時は2週間）']
+    ];
+
+    sheet.getRange(1, 1, rows.length, 5).setValues(rows);
+
+    // ヘッダー装飾
+    var headerRange = sheet.getRange(1, 1, 1, 5);
+    headerRange.setFontWeight('bold');
+    headerRange.setBackground('#1a3a5c');
+    headerRange.setFontColor('#ffffff');
+
+    // 期間（B列）の中央揃え
+    sheet.getRange(2, 2, 2, 1).setHorizontalAlignment('center');
+
+    // 単位（C列）の入力規則（プルダウン）
+    var unitRule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(['ヶ月', '週間', '日'], true)
+      .setAllowInvalid(false)
+      .setHelpText('単位を「ヶ月」「週間」「日」から選択してください。')
+      .build();
+    sheet.getRange(2, 3, 2, 1).setDataValidation(unitRule).setHorizontalAlignment('center');
+
+    // 列幅の調整
+    sheet.setColumnWidth(1, 150); // パス種別
+    sheet.setColumnWidth(2, 70);  // 期間
+    sheet.setColumnWidth(3, 80);  // 単位
+    sheet.setColumnWidth(4, 250); // 現在の設定目安
+    sheet.setColumnWidth(5, 340); // 説明
+
+    ui.alert(
+      '初期化完了',
+      '「' + SHEET_SHIRU_PASS_SETTINGS + '」シートを作成・初期化しました。\n\n期間や単位を変更した後は、メニュー「知るパス期間設定をGASに反映」を実行してください。',
+      ui.ButtonSet.OK
+    );
+  } catch (e) {
+    ui.alert('エラー', '初期化に失敗しました: ' + e.message, ui.ButtonSet.OK);
   }
 }
 

@@ -150,44 +150,115 @@ function fetchAllUpcomingMeetups() {
     sheet.getRange(1, 5, 1000, 1).setNumberFormat('@');
   }
 
-  // 既存データのキー（企業名_日付_時間）を収集（重複追加防止）
-  const existingKeys = {};
+  // 既存の将来行（今日〜90日）を日付ごとに収集
+  // 照合は「予約ID（F列）」を最優先、IDが無い/誤っている行は「企業名_日付_時間」で補正する
+  const horizonEnd = new Date(today);
+  horizonEnd.setDate(today.getDate() + 90);
+  const rowsByDate = {}; // dateStr -> [{rowNum, company, time, kind, id, used}]
   const lastRow = sheet.getLastRow();
   if (lastRow > 1) {
-    const existingData = sheet.getRange(2, 1, lastRow - 1, 3).getValues();
-    existingData.forEach(function(row) {
+    const existingData = sheet.getRange(2, 1, lastRow - 1, 6).getValues();
+    existingData.forEach(function(row, idx) {
       const d = row[0];
-      const dateStr = d instanceof Date
-        ? Utilities.formatDate(d, TIMEZONE, 'yyyy-MM-dd')
-        : String(d).substring(0, 10);
-      existingKeys[String(row[1] || '') + '_' + dateStr + '_' + String(row[2] || '')] = true;
+      if (!d) return;
+      const dt = d instanceof Date ? d : new Date(d);
+      if (isNaN(dt.getTime()) || dt < today || dt >= horizonEnd) return;
+      const dateStr = Utilities.formatDate(dt, TIMEZONE, 'yyyy-MM-dd');
+      if (!rowsByDate[dateStr]) rowsByDate[dateStr] = [];
+      rowsByDate[dateStr].push({
+        rowNum: idx + 2,
+        company: String(row[1] || '').trim(),
+        time: String(row[2] || '').trim(),
+        kind: String(row[3] || '').trim(),
+        id: String(row[5] || '').trim(),
+        used: false
+      });
     });
   }
-  Logger.log('既存データ: ' + Object.keys(existingKeys).length + '件');
 
-  // 今日から90日分を取得して新規行のみ追記
-  const fetchedKeys = {}; // 取得済みキーを記録（キャンセル検知に使用）
+  // 予約IDプール: calendar_reserves を1回だけ叩き「企業名_日付_開始HH:mm」→ [ID...] を作る
+  // （/api/shiru_reserves の日別一覧には id が含まれないため）
+  const idPool = buildReserveIdPool_(cookies, today, horizonEnd);
+  const takeId_ = function(cName, dateStr, time) {
+    const k = cName + '_' + dateStr + '_' + meetupStartHHmm_(time);
+    const list = idPool[k];
+    return list && list.length ? list.shift() : '';
+  };
+
+  const idWrites = [];   // [{rowNum, id, clearOld}]
+  const deleted = [];    // [{rowNum, dateLabel, company, time, kind}]
   const newRows = [];
   for (let i = 0; i < 90; i++) {
     const targetDate = new Date(today);
     targetDate.setDate(today.getDate() + i);
     const dateStr = Utilities.formatDate(targetDate, TIMEZONE, 'yyyy-MM-dd');
 
-    const reserves = fetchReservesByDate_(targetDate, cookies);
+    // 取得失敗の日は何も変更しない（誤ってキャンセル扱いで消さないため）
+    if (i > 0) Utilities.sleep(1100); // 管理画面のレート制限（429）対策
+    const reserves = fetchReservesByDateStrict_(targetDate, cookies);
+    if (reserves === null) {
+      Logger.log('取得失敗のためスキップ: ' + dateStr);
+      continue;
+    }
+    const dayRows = rowsByDate[dateStr] || [];
+
+    // ① 予約IDが一致する行を確定
+    const pending = [];
     reserves.forEach(function(reserve) {
       const cName = String(reserve.sponsor_name || '').trim();
-      const time = reserve.time || '';
-      const key = cName + '_' + dateStr + '_' + time;
-      fetchedKeys[key] = true;
-      if (!existingKeys[key]) {
-        newRows.push([targetDate, cName, time, reserve.kind || '', '', '', '']);
-        existingKeys[key] = true;
+      const time = String(reserve.time || '').trim();
+      const rid = String(reserve.id || reserve.reserve_id || reserve.shiru_reserve_id || '').trim()
+        || takeId_(cName, dateStr, time);
+      // ID一致かつ開始時刻一致（旧ロジックで別枠のIDが入った行を誤って確定しないため）
+      const hit = rid ? dayRows.filter(function(r) {
+        return !r.used && r.id === rid && meetupStartHHmm_(r.time) === meetupStartHHmm_(time);
+      })[0] : null;
+      if (hit) { hit.used = true; return; }
+      pending.push({ rid: rid, cName: cName, time: time, kind: reserve.kind || '' });
+    });
+
+    // ② IDで確定できなかったものは 企業名+時間 が同じ未使用行にIDを書き直す。無ければ新規行
+    pending.forEach(function(p) {
+      const hit = dayRows.filter(function(r) {
+        return !r.used && r.company === p.cName && meetupStartHHmm_(r.time) === meetupStartHHmm_(p.time);
+      })[0];
+      if (hit) {
+        hit.used = true;
+        if (p.rid && hit.id !== p.rid) idWrites.push({ rowNum: hit.rowNum, id: p.rid, clearOld: !!hit.id });
+      } else {
+        newRows.push([targetDate, p.cName, p.time, p.kind, '', p.rid, '']);
       }
+    });
+
+    // ③ どの予約にも対応しない行 = キャンセル
+    dayRows.forEach(function(r) {
+      if (r.used) return;
+      deleted.push({
+        rowNum: r.rowNum,
+        dateLabel: Utilities.formatDate(targetDate, TIMEZONE, 'M/d(E)'),
+        company: r.company, time: r.time, kind: r.kind
+      });
     });
   }
 
-  // キャンセル検知: 既存シートの将来分で取得データにないものを削除して通知
-  removeDeletedMeetups_(sheet, fetchedKeys, today);
+  // F列IDの書き直し（誤ったIDだった行は 参加数・卒年・画像・予約URL もリセットして再取得させる）
+  idWrites.forEach(function(w) {
+    sheet.getRange(w.rowNum, 6).setValue(w.id);
+    if (w.clearOld) {
+      sheet.getRange(w.rowNum, 5).setValue('');
+      sheet.getRange(w.rowNum, 7, 1, 2).setValues([['', '']]);
+      if (sheet.getLastColumn() >= 10) sheet.getRange(w.rowNum, 9, 1, 2).setValues([['', '']]);
+    }
+  });
+  Logger.log('F列ID書き直し: ' + idWrites.length + '件');
+
+  // キャンセル行を削除（下から）して通知
+  deleted.sort(function(a, b) { return b.rowNum - a.rowNum; });
+  deleted.forEach(function(d) {
+    sheet.deleteRow(d.rowNum);
+    Logger.log('キャンセル削除: ' + d.company + ' ' + d.dateLabel + ' ' + d.time);
+  });
+  notifyCancelledMeetups_(deleted);
 
   if (newRows.length > 0) {
     const insertRow = sheet.getLastRow() + 1;
@@ -247,7 +318,15 @@ function removeDeletedMeetups_(sheet, fetchedKeys, today) {
     }
   }
 
-  if (deleted.length === 0) return;
+  notifyCancelledMeetups_(deleted);
+}
+
+/**
+ * キャンセルされたMeetupを LINE WORKS グループに通知する
+ * @param {Array<{dateLabel, company, time, kind}>} deleted
+ */
+function notifyCancelledMeetups_(deleted) {
+  if (!deleted || deleted.length === 0) return;
 
   Logger.log('キャンセル削除合計: ' + deleted.length + '件');
 
@@ -1381,6 +1460,95 @@ function fetchReservesByDate_(date, cookies) {
     Logger.log(dateStr + ' の取得エラー: ' + e.message);
     return [];
   }
+}
+
+/**
+ * 管理画面APIをGET（429 Too Many Attempts は待って最大3回再試行）
+ * @returns {HTTPResponse|null}
+ */
+function adminGetWithRetry_(url, cookies) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = UrlFetchApp.fetch(url, {
+        headers: {
+          'Cookie': buildCookieString_(cookies),
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-XSRF-TOKEN': decodeURIComponent(cookies['XSRF-TOKEN'] || '')
+        },
+        muteHttpExceptions: true
+      });
+      if (res.getResponseCode() !== 429) return res;
+      Logger.log('HTTP 429 → ' + (15 * (attempt + 1)) + '秒待って再試行: ' + url);
+    } catch (e) {
+      Logger.log('取得エラー: ' + e.message + ' ' + url);
+      if (attempt >= 1) return null;
+    }
+    Utilities.sleep(15000 * (attempt + 1));
+  }
+  return null;
+}
+
+/**
+ * fetchReservesByDate_ の厳密版: 取得失敗時は null を返す（空配列=予定なし と区別するため）
+ * @returns {Array|null}
+ */
+function fetchReservesByDateStrict_(date, cookies) {
+  const dateStr = Utilities.formatDate(date, TIMEZONE, 'yyyy-MM-dd') + ' 00:00:00';
+  const url = SHIRUCAFE_BASE_URL + '/api/shiru_reserves'
+    + '?store_id_list=' + SHIRUCAFE_STORE_ID
+    + '&reserve_day=' + encodeURIComponent(dateStr);
+  const res = adminGetWithRetry_(url, cookies);
+  if (!res) return null;
+  if (res.getResponseCode() !== 200) {
+    Logger.log(dateStr + ' HTTP ' + res.getResponseCode());
+    return null;
+  }
+  try {
+    const data = JSON.parse(res.getContentText());
+    const list = Array.isArray(data) ? data : (data.reserves || data.shiru_reserves || data.data);
+    return Array.isArray(list) ? list : null;
+  } catch (e) {
+    Logger.log(dateStr + ' JSON解析エラー: ' + e.message);
+    return null;
+  }
+}
+
+/**
+ * calendar_reserves から「企業名_YYYY-MM-DD_HH:mm」→ [予約ID...]（ID昇順）を作る
+ * 同じ企業・同じ時刻の枠が複数ある場合も別々のIDとして保持する
+ */
+function buildReserveIdPool_(cookies, fromDate, toDate) {
+  const pool = {};
+  const s = Utilities.formatDate(fromDate, TIMEZONE, 'yyyy-MM-dd') + 'T00:00:00+09:00';
+  const e = Utilities.formatDate(toDate, TIMEZONE, 'yyyy-MM-dd') + 'T23:59:59+09:00';
+  const url = SHIRUCAFE_BASE_URL + '/api/calendar_reserves?start=' + encodeURIComponent(s)
+    + '&end=' + encodeURIComponent(e) + '&store_id=' + SHIRUCAFE_STORE_ID;
+  const res = adminGetWithRetry_(url, cookies);
+  if (!res || res.getResponseCode() !== 200) {
+    Logger.log('⚠️ calendar_reserves 取得失敗（IDなしで続行）: HTTP ' + (res ? res.getResponseCode() : 'null'));
+    return pool;
+  }
+  let events = [];
+  try { events = JSON.parse(res.getContentText()); } catch (err) { return pool; }
+  if (!Array.isArray(events)) return pool;
+  events.forEach(function(ev) {
+    const id = String(ev.id || '').trim();
+    const name = String(ev.title || '').trim();
+    const start = String(ev.start || '');
+    if (!id || !name || start.length < 16) return;
+    const k = name + '_' + start.substring(0, 10) + '_' + start.substring(11, 16);
+    (pool[k] = pool[k] || []).push(id);
+  });
+  Object.keys(pool).forEach(function(k) { pool[k].sort(function(a, b) { return Number(a) - Number(b); }); });
+  Logger.log('calendar_reserves IDプール: ' + events.length + '件');
+  return pool;
+}
+
+/** "13:00 ~ 14:00" / "9:30" → "13:00" / "09:30" */
+function meetupStartHHmm_(time) {
+  const m = String(time || '').match(/(\d{1,2}):(\d{2})/);
+  return m ? ('0' + m[1]).slice(-2) + ':' + m[2] : '';
 }
 
 /**

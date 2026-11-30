@@ -5,6 +5,7 @@
 var SHEET_ROOM_RESERVATIONS = 'ルーム予約';
 var SHEET_ROOM_USERS        = 'ルーム利用者';
 var SHEET_SHIRU_PASS        = '知るパスID';
+var SHEET_SHIRU_PASS_SETTINGS = '知るパス設定';
 var SHEET_SIRU_POINTS       = '知るパスポイント';
 var ROOM_CHECKIN_MODE_KEY   = 'ROOM_CHECKIN_MODE'; // 'both' or 'staff'
 
@@ -334,21 +335,99 @@ function setShiruPassValidDays_(days) {
 }
 
 /**
- * 知るパスの有効期限を計算する（初回認証日起算）
- * @param {string} type - 'standard'（30日後）or 'gold'（14日後）
+ * 知るパスの期間設定を取得する（未設定時はデフォルト値: 通常=1ヶ月, GOLD=2週間）
+ * @returns {{ standard: { value: number, unit: string }, gold: { value: number, unit: string } }}
+ */
+function getShiruPassPeriodConfig_() {
+  var props = PropertiesService.getScriptProperties();
+  var stdVal = parseInt(props.getProperty('SHIRU_PASS_STD_VALUE') || '1', 10);
+  var stdUnit = props.getProperty('SHIRU_PASS_STD_UNIT') || 'month';
+  var goldVal = parseInt(props.getProperty('SHIRU_PASS_GOLD_VALUE') || '2', 10);
+  var goldUnit = props.getProperty('SHIRU_PASS_GOLD_UNIT') || 'week';
+
+  return {
+    standard: {
+      value: isNaN(stdVal) || stdVal <= 0 ? 1 : stdVal,
+      unit: (stdUnit === 'week' || stdUnit === 'day') ? stdUnit : 'month'
+    },
+    gold: {
+      value: isNaN(goldVal) || goldVal <= 0 ? 2 : goldVal,
+      unit: (goldUnit === 'month' || goldUnit === 'day') ? goldUnit : 'week'
+    }
+  };
+}
+
+/**
+ * 期間設定（数値と単位）をもとに終了日時を計算する（23:59:59）
+ * @param {Date} baseDate 起算日時
+ * @param {number} value 数値
+ * @param {string} unit 'month' | 'week' | 'day'
+ * @returns {Date}
+ */
+function addPeriodToDate_(baseDate, value, unit) {
+  var d = new Date(baseDate.getTime());
+  var val = parseInt(value, 10);
+  if (isNaN(val) || val <= 0) val = 1;
+
+  if (unit === 'month') {
+    var originalDay = d.getDate();
+    d.setMonth(d.getMonth() + val);
+    // 月末ズレ安全補正（例: 1/31に+1ヶ月して3/3になった場合、2月末日に補正）
+    if (d.getDate() !== originalDay) {
+      d.setDate(0); // 前月の最終日
+    }
+  } else if (unit === 'week') {
+    d.setDate(d.getDate() + val * 7);
+  } else {
+    // day
+    d.setDate(d.getDate() + val);
+  }
+  d.setHours(23, 59, 59, 0);
+  return d;
+}
+
+/**
+ * 表示用期間ラベルをフォーマットする
+ */
+function formatPeriodLabel_(value, unit) {
+  if (unit === 'month') return value + 'ヶ月';
+  if (unit === 'week') return value + '週間';
+  return value + '日';
+}
+
+/**
+ * 知るパス（通常・GOLD）の表示用ラベルと設定情報を取得する
+ */
+function getShiruPassPeriodLabels_() {
+  var cfg = getShiruPassPeriodConfig_();
+  var stdLabel = formatPeriodLabel_(cfg.standard.value, cfg.standard.unit);
+  var goldLabel = formatPeriodLabel_(cfg.gold.value, cfg.gold.unit);
+  return {
+    standard: {
+      value: cfg.standard.value,
+      unit: cfg.standard.unit,
+      label: stdLabel,
+      fullLabel: '知るパス（' + stdLabel + '）'
+    },
+    gold: {
+      value: cfg.gold.value,
+      unit: cfg.gold.unit,
+      label: goldLabel,
+      fullLabel: '知るパスGOLD（' + goldLabel + '）'
+    }
+  };
+}
+
+/**
+ * 知るパスの有効期限を計算する（初回認証日起算、スプシ設定を反映）
+ * @param {string} type - 'standard' or 'gold'
  * @param {Date}   fromDate - 起算日（省略時は今日）
  */
 function getShiruPassExpiry_(type, fromDate) {
   var base = fromDate instanceof Date ? fromDate : new Date();
-  var d = new Date(base.getTime());
-  if (type === 'gold') {
-    d.setDate(d.getDate() + 14);
-  } else {
-    // standard: 認証日から30日後の23:59:59
-    d.setDate(d.getDate() + 30);
-  }
-  d.setHours(23, 59, 59, 0);
-  return d;
+  var cfg = getShiruPassPeriodConfig_();
+  var target = (type === 'gold') ? cfg.gold : cfg.standard;
+  return addPeriodToDate_(base, target.value, target.unit);
 }
 
 function getRoomMaxHours_() {
@@ -627,7 +706,8 @@ function issueShiruPassId_(note, count, type) {
     sheet.appendRow([id, now, '', note || '', passType, '']);
   }
 
-  var typeLabel = passType === 'gold' ? '知るパスGOLD（14日）' : '知るパス（30日間）';
+  var labels = getShiruPassPeriodLabels_();
+  var typeLabel = passType === 'gold' ? labels.gold.fullLabel : labels.standard.fullLabel;
   return { ok: true, ids: issued, type: passType, typeLabel: typeLabel };
 }
 
